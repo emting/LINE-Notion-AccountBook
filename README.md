@@ -2,6 +2,8 @@
 
 專為**補習班日常收支管理**設計的自動化記帳系統。老師或行政人員只需在 LINE 中輸入記帳文字，或是直接拍照上傳發票/收據，系統便會透過 **Gemini Vision OCR** 與 **LLM 智慧解析引擎** 將資料解析為結構化內容，並自動寫入 Notion 的記帳資料庫。
 
+> **Canonical repository**：`emting/LINE-Notion-AccountBook` 是此記帳產品的 production source of truth。`LINE-Notion-AccountBookMore` 與 `LINE-Notion-v2` 不是正式部署來源；功能修正應優先回到本 repo 的 `main`。
+
 ## 🌟 核心特色 (v3.1.0 新增與優化)
 
 - **Gemini Vision OCR 圖片解析**：上傳發票或收據，自動辨識金額、消費對象與品項。
@@ -10,7 +12,7 @@
 - **非同步事件處理**：圖片 OCR 處理耗時較長，系統採用背景 Threading 處理，避免 LINE Webhook 發生 504 Timeout。
 - **穩定的 API 重試機制**：對外連線（呼叫 Gemini API）全面實作指數退避重試（Exponential Backoff）。
 - **Fail-Fast 組態驗證**：應用啟動時立即透過 `validate_config()` 確認環境變數是否齊全，提早報錯。
-- **高覆蓋率測試**：內建 180 多項單元與整合測試（基於 pytest），涵蓋各種輸入格式、錯誤處理與邊界情境。
+- **高覆蓋率測試**：內建 210 項單元與整合測試（基於 pytest），涵蓋各種輸入格式、錯誤處理與邊界情境。
 
 ---
 
@@ -57,34 +59,41 @@ LINE-Notion-AccountBook/
 
 ## 🚀 部署與執行
 
-### 一、事前準備
+### 一、Canonical 與部署狀態
+
+- **Canonical production source**：本 repo 的 `main` 分支。
+- **Production platform**：Railway；部署設定見 `railway.json`、`nixpacks.toml` 與 `Procfile`。
+- **部署方式**：合併到 `main` 後由 Railway 重新 build 並啟動 `gunicorn app.main:app`。
+- **Fork 行為**：fork 或 feature branch 的 PR 不應直接更新 production；正式變更必須回到本 repo。
+- **Webhook**：production LINE Webhook 應指向 Railway service 的 `/callback`，設定細節見 [LINE Webhook 設定手冊](docs/LINE_WEBHOOK_SETUP.md) 與 [部署指南](docs/DEPLOYMENT_GUIDE.md)。
+
+### 二、事前準備
 1. 前往 **LINE Developers** 建立 Messaging API Channel，取得 `Channel Secret` 與 `Access Token`。（詳細流程請見：[LINE Webhook 設定手冊](docs/LINE_WEBHOOK_SETUP.md)）
 2. 前往 **Notion** 建立一個資料庫（需包含指定的 12 個欄位），並取得 Internal Integration Token 與 Database ID。
 3. 前往 **Google AI Studio** 取得 `GEMINI_API_KEY`（必須支援 Vision 模型）。
 
-### 二、環境變數 (`.env`)
-複製 `.env.example` 為 `.env`，並填寫以下設定：
+### 三、環境變數
 
-```env
-# APP Config
-APP_HOST=0.0.0.0
-APP_PORT=3000
-APP_DEBUG=False
-SCHOOL_NAME=我的補習班
+複製 `.env.example` 為 `.env`。以下是系統實際讀取的設定；**不要把真實 token、secret 或 key 寫入 repo、PR 或 log**。
 
-# LINE Config
-LINE_CHANNEL_ACCESS_TOKEN=your_line_token
-LINE_CHANNEL_SECRET=your_line_secret
+| 變數 | 必要性 | 說明 |
+|---|---|---|
+| `LINE_CHANNEL_ACCESS_TOKEN` | 必填 | LINE Messaging API channel access token |
+| `LINE_CHANNEL_SECRET` | 必填 | LINE webhook 簽章驗證 secret |
+| `NOTION_API_KEY` | 必填 | Notion internal integration token |
+| `NOTION_DATABASE_ID` | 必填 | Notion 記帳資料庫 ID；程式會萃取標準 dashed UUID |
+| `GEMINI_API_KEY` | 必填 | Google Gemini API key（文字解析與 Vision OCR） |
+| `APP_HOST` | 選填，預設 `0.0.0.0` | 本機 Flask 監聽 host |
+| `APP_PORT` | 選填，預設 `5000` | 本機 Flask 監聽 port；Railway 使用平台注入的 `$PORT` |
+| `APP_DEBUG` | 選填，預設 `false` | Flask debug mode；production 應保持關閉 |
+| `APP_UTC_OFFSET_HOURS` | 選填，預設 `8` | 記帳日期時區（台灣 UTC+8） |
+| `SCHOOL_NAME` | 選填 | 顯示於 LINE 回覆中的補習班名稱 |
+| `NOTION_API_VERSION` | 選填，預設 `2022-06-28` | Notion API version header |
+| `NOTION_PERIOD_PROPERTY` | 選填，預設 `歸屬月份` | Notion 歸屬月份欄位名稱 |
+| `LLM_MODEL` | 選填，預設 `models/gemini-2.5-flash` | 文字解析模型 |
+| `VISION_MODEL` | 選填，預設 `models/gemini-2.5-flash` | 收據 OCR 模型 |
 
-# Notion Config
-NOTION_API_KEY=secret_your_notion_key
-NOTION_DATABASE_ID=your_notion_database_id
-
-# LLM / OCR Engine Config
-GEMINI_API_KEY=your_gemini_api_key
-```
-
-### 三、本機啟動
+### 四、本機啟動與驗證
 ```bash
 # 1. 建立虛擬環境
 python3 -m venv .venv
@@ -93,12 +102,24 @@ source .venv/bin/activate
 # 2. 安裝依賴
 pip install -r requirements.txt
 
-# 3. 測試（需全數通過）
+# 3. 測試（需全數通過；外部 API 皆應以 mock 處理）
 pytest tests/ -v
 
 # 4. 啟動伺服器
 python -m app.main
 ```
+
+啟動時 `validate_config()` 會 fail-fast 檢查必填環境變數；本機如果只想跑測試，不應連接真實 LINE、Notion 或 Gemini 服務。
+
+### 五、Production runbook
+
+1. **部署前**：確認 PR 的 pytest CI 通過，且沒有把 `.env`、token 或真實 webhook 設定 commit 進 repo。
+2. **部署**：合併到 `main`；在 Railway 確認 build 與 deploy 成功。
+3. **部署後 smoke test**：確認 Railway service 正在執行、LINE webhook URL 指向 production service，並以測試訊息或 `/status` 檢查回覆。
+4. **查看狀態與 log**：優先查看 Railway deployment/runtime logs；若啟動立即失敗，先檢查必填環境變數與 `NOTION_DATABASE_ID` UUID 格式。
+5. **回滚**：在 Railway 重新部署前一個成功 deployment，或 revert 造成問題的 `main` commit 後重新部署。
+6. **金鑰輪換**：若懷疑任何 LINE、Notion 或 Gemini credential 外洩，先在對應服務后台 revoke/rotate，再更新 Railway 環境變數；不要只在 repo 文件改名或刪除紀錄。
+7. **資料安全**：Notion 資料庫是帳務資料本體；程式異常時不要手動批次刪除 Notion 記錄，先保留 Railway log 與相關 LINE 訊息時間點。
 
 ---
 
